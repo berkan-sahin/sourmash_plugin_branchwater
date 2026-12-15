@@ -31,6 +31,8 @@ streaming-stats = "0.2.3"
 rust_decimal = { version = "1.42.0", features = ["maths"] }
 rust_decimal_macros = "1.40.0"
 getset = "0.1"
+# AIEHash study: lets `zlib-rs` switch every flate2 user (needletail, niffler) off miniz_oxide
+flate2 = { version = "1.1", optional = true }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
@@ -46,3 +48,5 @@ opt-level = 3
 [features]
 # The AIEHash case study (sourmash core's aiehash-study hooks)
 aiehash-study = ["sourmash/aiehash-study"]
+# The AIEHash study's faster gzip backend for the best CPU arm
+zlib-rs = ["dep:flate2", "flate2/zlib-rs"]
