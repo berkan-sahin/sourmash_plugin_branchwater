@@ -150,6 +150,11 @@ pub fn manysketch(
                 }
             }
             // if singleton sketches, they have already been written; only send aggregated sketches to be written
+            if !singleton && BuildCollection::parallel_gz() {
+                if let Err(err) = sigs.precompress() {
+                    eprintln!("Error compressing signatures for {}: {:?}", name, err);
+                }
+            }
             if singleton { None } else { Some(sigs) }
         })
         .try_for_each_with(

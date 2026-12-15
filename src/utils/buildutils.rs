@@ -414,6 +414,9 @@ impl<'a> IntoIterator for &'a mut BuildManifest {
 pub struct BuildCollection {
     pub manifest: BuildManifest,
     pub sigs: Vec<Signature>,
+    /// AIEHash study (`BRANCHWATER_PARALLEL_GZ`): each signature's md5 and gzipped JSON,
+    /// computed by the worker that built it, so the single writer thread only copies.
+    pub gz: Vec<Option<(String, Vec<u8>)>>,
 }
 
 impl BuildCollection {
@@ -421,6 +424,7 @@ impl BuildCollection {
         BuildCollection {
             manifest: BuildManifest::new(),
             sigs: Vec::new(),
+            gz: Vec::new(),
         }
     }
 
@@ -937,6 +941,41 @@ impl BuildCollection {
         Ok(())
     }
 
+    /// Whether the AIEHash study's parallel compression is on (`BRANCHWATER_PARALLEL_GZ=1`).
+    pub fn parallel_gz() -> bool {
+        std::env::var("BRANCHWATER_PARALLEL_GZ").is_ok_and(|v| v == "1")
+    }
+
+    fn gzip_sig(sig: &Signature) -> Result<Vec<u8>> {
+        let wrapped_sig = vec![sig.clone()];
+        let json_bytes = serde_json::to_vec(&wrapped_sig)
+            .map_err(|e| anyhow!("Error serializing signature: {}", e))?;
+        let mut buffer = Cursor::new(Vec::new());
+        {
+            let mut gz_writer = niffler::get_writer(
+                Box::new(&mut buffer),
+                niffler::compression::Format::Gzip,
+                niffler::compression::Level::Nine,
+            )?;
+            gz_writer.write_all(&json_bytes)?;
+        }
+        Ok(buffer.into_inner())
+    }
+
+    /// Serialize and gzip every built signature now, on the calling (worker) thread.
+    pub fn precompress(&mut self) -> Result<()> {
+        let mut gz = Vec::with_capacity(self.sigs.len());
+        for (record, sig) in self.manifest.records.iter().zip(self.sigs.iter()) {
+            if record.sequence_added {
+                gz.push(Some((sig.md5sum(), Self::gzip_sig(sig)?)));
+            } else {
+                gz.push(None);
+            }
+        }
+        self.gz = gz;
+        Ok(())
+    }
+
     pub fn write_sigs_to_zip<W: Write + Seek>(
         &mut self, // need mutable to update records
         zip: &mut ZipWriter<W>,
@@ -944,13 +983,18 @@ impl BuildCollection {
         options: &FileOptions<()>,
     ) -> Result<()> {
         // iterate over both records and signatures
-        for (record, sig) in self.iter_mut() {
+        let mut gz = std::mem::take(&mut self.gz);
+        for (i, (record, sig)) in self.iter_mut().enumerate() {
             // skip any empty sig templates (no sequence added)
             // TODO --> test that this is working
             if !record.sequence_added {
                 continue;
             }
-            let md5sum_str = sig.md5sum();
+            let pre = gz.get_mut(i).and_then(|g| g.take());
+            let md5sum_str = match &pre {
+                Some((m, _)) => m.clone(),
+                None => sig.md5sum(),
+            };
             let count = md5sum_occurrences.entry(md5sum_str.clone()).or_insert(0);
             *count += 1;
 
@@ -963,6 +1007,13 @@ impl BuildCollection {
 
             // Update record's internal_location with the signature filename
             record.internal_location = Some(sig_filename.clone().into());
+
+            if let Some((_, bytes)) = pre {
+                zip.start_file(sig_filename, *options)?;
+                zip.write_all(&bytes)
+                    .map_err(|e| anyhow!("Error writing zip entry for signature: {}", e))?;
+                continue;
+            }
 
             // Serialize signature to JSON
             let wrapped_sig = vec![sig.clone()];
