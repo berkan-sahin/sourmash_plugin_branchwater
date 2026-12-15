@@ -143,7 +143,7 @@ pub(crate) fn manysearch_rocksdb_obj(
 
                     if let Ok(query_mh) = <SigStore as TryInto<KmerMinHash>>::try_into(query_sig) {
                         let query_size = query_mh.size() as f64;
-                        let counter = db.counter_for_query(&query_mh, None);
+                        let counter = db.counter_for_query(&query_mh, None).expect("counter_for_query");
                         let min_num_hashes = (query_size * minimum_containment) as usize;
                         let matches = db.matches_from_counter(counter, min_num_hashes);
 
