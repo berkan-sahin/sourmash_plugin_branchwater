@@ -32,3 +32,19 @@ SOURMASH_AIEHASH=exclusive sourmash scripts manysketch genomes.csv -p dna,k=31,s
 
 `exclusive` is the fastest, and only for when no other program uses the NPU: if one does, the
 hashes can be wrong.
+
+**With the NPU, pass `-c` one less than the number of CPUs.** One thread feeds the NPU, and when
+every CPU is busy it does not get to.
+
+## Speed
+
+965 bacterial genomes (4.6 Gbase), `scaled=1000`, on a Ryzen AI 9 HX 370 with `-c 23`, in Mbase/s
+(medians of 6 runs), built with both features:
+
+| k | `off` | `cpu` | `shared` | `exclusive` |
+| --- | --- | --- | --- | --- |
+| 21 | 616 | 2223 | 2576 | 2627 |
+| 31 | 565 | 2111 | 2460 | 2513 |
+| 51 | 539 | 1643 | 2074 | 2146 |
+
+With `-c 24` at k=31: `cpu` 2156, `shared` 2377, `exclusive` 2493.

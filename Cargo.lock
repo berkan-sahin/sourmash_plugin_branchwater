@@ -1825,7 +1825,7 @@ checksum = "bceb57dc07c92cdae60f5b27b3fa92ecaaa42fe36c55e22dbfb0b44893e0b1f7"
 [[package]]
 name = "sourmash"
 version = "0.23.0"
-source = "git+https://github.com/berkan-sahin/sourmash.git?branch=aiehash#338a8b96676b097eb66c61645f5c652c75ed3457"
+source = "git+https://github.com/berkan-sahin/sourmash.git?branch=aiehash#3d6b0cd1975aec7dcbb750dffea6fbc6c34f0662"
 dependencies = [
  "aiehash",
  "az",
