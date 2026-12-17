@@ -133,10 +133,9 @@ pub(crate) fn fastmultigather_rocksdb_obj(
                     if let Ok(query_mh) = <SigStore as TryInto<KmerMinHash>>::try_into(query_sig) {
                         let _ = processed_sigs.fetch_add(1, atomic::Ordering::SeqCst);
                         // Gather!
-                        let cg = db.prepare_gather_counters(&query_mh, None);
-
-                        let matches =
-                            db.gather(cg, threshold as usize, &query_mh, Some(selection.clone()));
+                        let matches = db.prepare_gather_counters(&query_mh, None).and_then(|cg| {
+                            db.gather(cg, threshold as usize, &query_mh, Some(selection.clone()))
+                        });
                         if let Ok(matches) = matches {
                             for match_ in &matches {
                                 results.push(BranchwaterGatherResult {

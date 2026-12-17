@@ -143,7 +143,17 @@ pub(crate) fn manysearch_rocksdb_obj(
 
                     if let Ok(query_mh) = <SigStore as TryInto<KmerMinHash>>::try_into(query_sig) {
                         let query_size = query_mh.size() as f64;
-                        let counter = db.counter_for_query(&query_mh, None);
+                        let counter = match db.counter_for_query(&query_mh, None) {
+                            Ok(counter) => counter,
+                            Err(err) => {
+                                eprintln!(
+                                    "Error searching the index for '{}': {}",
+                                    query_name, err
+                                );
+                                let _ = failed_paths.fetch_add(1, atomic::Ordering::SeqCst);
+                                return None;
+                            }
+                        };
                         let min_num_hashes = (query_size * minimum_containment) as usize;
                         let matches = db.matches_from_counter(counter, min_num_hashes);
 

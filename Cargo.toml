@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 pyo3 = { version = "0.30.1", features = ["extension-module", "anyhow"] }
 rayon = "1.12.0"
 serde = { version = "1.0.228", features = ["derive"] }
-sourmash = { version = "0.22.0", features = ["branchwater"] }
+sourmash = { git = "https://github.com/berkan-sahin/sourmash.git", branch = "aiehash", features = ["branchwater"] }
 serde_json = "1.0.150"
 niffler = "3.0.0"
 log = "0.4.31"
@@ -31,12 +31,21 @@ streaming-stats = "0.2.3"
 rust_decimal = { version = "1.42.0", features = ["maths"] }
 rust_decimal_macros = "1.40.0"
 getset = "0.1"
+# Only so that the `zlib-rs` feature can choose the backend needletail and niffler use.
+flate2 = { version = "1.1", optional = true }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
 assert_matches = "1.5.0"
 predicates = "3.1.4"
 tempfile = "3.27.0"
+
+[features]
+# Scaled DNA sketches on an AMD Ryzen AI NPU and the CPU's vector units; needs libaiehash
+# installed. See AIEHASH.md.
+aiehash = ["sourmash/aiehash"]
+# Read and write gzip with zlib-rs rather than miniz_oxide: faster, and the same data.
+zlib-rs = ["dep:flate2", "flate2/zlib-rs"]
 
 [profile.release]
 #target-cpu=native

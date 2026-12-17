@@ -122,6 +122,10 @@ pub fn manysketch(
                                     );
                                     // do we want to keep track of singleton sigs that fail? if so, how?
                                 }
+                                if let Err(err) = sigs.compress_sigs() {
+                                    eprintln!("Error compressing signatures: {:?}", err);
+                                    return None;
+                                }
                                 // send singleton sigs for writing
                                 if let Err(e) = send.send(Some(sigs)) {
                                     eprintln!("Unable to send internal data: {:?}", e);
@@ -150,7 +154,15 @@ pub fn manysketch(
                 }
             }
             // if singleton sketches, they have already been written; only send aggregated sketches to be written
-            if singleton { None } else { Some(sigs) }
+            if singleton {
+                return None;
+            }
+            if let Err(err) = sigs.compress_sigs() {
+                eprintln!("Error compressing signatures for {}: {:?}", name, err);
+                failed_paths.fetch_add(1, atomic::Ordering::SeqCst);
+                return None;
+            }
+            Some(sigs)
         })
         .try_for_each_with(
             send.clone(),

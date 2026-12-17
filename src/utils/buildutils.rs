@@ -410,10 +410,29 @@ impl<'a> IntoIterator for &'a mut BuildManifest {
     }
 }
 
+/// A signature as it is stored in a sourmash zip: a JSON list of one, gzipped.
+fn gzipped_json(sig: &Signature) -> Result<Vec<u8>> {
+    let json_bytes =
+        serde_json::to_vec(&[sig]).map_err(|e| anyhow!("Error serializing signature: {}", e))?;
+    let mut buffer = Cursor::new(Vec::new());
+    {
+        let mut gz_writer = niffler::get_writer(
+            Box::new(&mut buffer),
+            niffler::compression::Format::Gzip,
+            niffler::compression::Level::Nine,
+        )?;
+        gz_writer.write_all(&json_bytes)?;
+    }
+    Ok(buffer.into_inner())
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct BuildCollection {
     pub manifest: BuildManifest,
     pub sigs: Vec<Signature>,
+    /// What `write_sigs_to_zip` writes for each signature, if `compress_sigs` has made it: the
+    /// signature's md5 and its gzipped JSON. `None` for one without a sequence.
+    compressed: Vec<Option<(String, Vec<u8>)>>,
 }
 
 impl BuildCollection {
@@ -421,6 +440,7 @@ impl BuildCollection {
         BuildCollection {
             manifest: BuildManifest::new(),
             sigs: Vec::new(),
+            compressed: Vec::new(),
         }
     }
 
@@ -937,20 +957,41 @@ impl BuildCollection {
         Ok(())
     }
 
+    /// Serialize and gzip the built signatures. The last thing to do to them before they are
+    /// written: calling it on the thread that built them leaves the single zip-writing thread
+    /// only the copying, where it would otherwise hold up every other thread.
+    pub fn compress_sigs(&mut self) -> Result<()> {
+        self.compressed = self
+            .manifest
+            .records
+            .iter()
+            .zip(&self.sigs)
+            .map(|(record, sig)| {
+                record
+                    .sequence_added
+                    .then(|| Ok((sig.md5sum(), gzipped_json(sig)?)))
+                    .transpose()
+            })
+            .collect::<Result<_>>()?;
+        Ok(())
+    }
+
     pub fn write_sigs_to_zip<W: Write + Seek>(
         &mut self, // need mutable to update records
         zip: &mut ZipWriter<W>,
         md5sum_occurrences: &mut HashMap<String, usize>,
         options: &FileOptions<()>,
     ) -> Result<()> {
-        // iterate over both records and signatures
-        for (record, sig) in self.iter_mut() {
+        if self.compressed.len() != self.sigs.len() {
+            self.compress_sigs()?;
+        }
+        let compressed = std::mem::take(&mut self.compressed);
+        for (record, sig) in self.manifest.records.iter_mut().zip(compressed) {
             // skip any empty sig templates (no sequence added)
             // TODO --> test that this is working
-            if !record.sequence_added {
+            let Some((md5sum_str, gzipped)) = sig else {
                 continue;
-            }
-            let md5sum_str = sig.md5sum();
+            };
             let count = md5sum_occurrences.entry(md5sum_str.clone()).or_insert(0);
             *count += 1;
 
@@ -964,27 +1005,8 @@ impl BuildCollection {
             // Update record's internal_location with the signature filename
             record.internal_location = Some(sig_filename.clone().into());
 
-            // Serialize signature to JSON
-            let wrapped_sig = vec![sig.clone()];
-            let json_bytes = serde_json::to_vec(&wrapped_sig)
-                .map_err(|e| anyhow!("Error serializing signature: {}", e))?;
-
-            // Gzip compress the JSON bytes
-            let gzipped_buffer = {
-                let mut buffer = Cursor::new(Vec::new());
-                {
-                    let mut gz_writer = niffler::get_writer(
-                        Box::new(&mut buffer),
-                        niffler::compression::Format::Gzip,
-                        niffler::compression::Level::Nine,
-                    )?;
-                    gz_writer.write_all(&json_bytes)?;
-                }
-                buffer.into_inner()
-            };
-
             zip.start_file(sig_filename, *options)?;
-            zip.write_all(&gzipped_buffer)
+            zip.write_all(&gzipped)
                 .map_err(|e| anyhow!("Error writing zip entry for signature: {}", e))?;
         }
 
@@ -1421,5 +1443,54 @@ mod tests {
         assert_eq!(added_dayhoff_record.moltype, "dayhoff");
         assert_eq!(added_dayhoff_record.ksize, 10);
         assert_eq!(added_dayhoff_record.with_abundance, true);
+    }
+
+    #[test]
+    fn compressing_first_writes_the_same_zip() {
+        use std::io::Read;
+        // Two k, and a protein signature that gets no sequence and so is not written.
+        let written = |compress_first: bool| {
+            let mut sigs =
+                BuildCollection::from_param_str("dna,k=21,k=31,scaled=1_protein,k=10,scaled=1")
+                    .unwrap();
+            let fasta = b">a\nACGTTGCATGCCATTGACCATGACGATTACAGATTACA\n".to_vec();
+            sigs.build_sigs_from_data(fasta, "DNA", "name".into(), "file".into())
+                .unwrap();
+            if compress_first {
+                sigs.compress_sigs().unwrap();
+            }
+            let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+            let mut occurrences = HashMap::new();
+            // twice: the second copies get names of their own
+            let mut again = sigs.clone();
+            for s in [&mut sigs, &mut again] {
+                s.write_sigs_to_zip(&mut zip, &mut occurrences, &FileOptions::default())
+                    .unwrap();
+            }
+            let locations: Vec<_> = again
+                .manifest
+                .records
+                .iter()
+                .map(|r| r.internal_location.clone())
+                .collect();
+            let mut zip = zip::ZipArchive::new(zip.finish().unwrap()).unwrap();
+            let files: Vec<(String, Vec<u8>)> = (0..zip.len())
+                .map(|i| {
+                    let mut f = zip.by_index(i).unwrap();
+                    let mut data = Vec::new();
+                    f.read_to_end(&mut data).unwrap();
+                    (f.name().to_string(), data)
+                })
+                .collect();
+            (files, locations)
+        };
+        let (files, locations) = written(true);
+        assert_eq!((&files, &locations), (&written(false).0, &written(false).1));
+        assert_eq!(files.len(), 4);
+        assert!(files[2].0.ends_with("_2.sig.gz"), "{}", files[2].0);
+        let (mut gz, _) = niffler::get_reader(Box::new(Cursor::new(files[0].1.clone()))).unwrap();
+        let sigs = Signature::from_reader(&mut gz).unwrap();
+        assert_eq!(sigs.len(), 1);
+        assert_eq!(sigs[0].name(), Some("name".to_string()));
     }
 }
